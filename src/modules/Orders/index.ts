@@ -7,6 +7,7 @@ import { PersonType, Prisma } from '@prisma/client';
 import { mpPayment, mpRefund } from '../../lib/mercadopago';
 import { requireStaff, getStaff } from '../../lib/auth';
 import { changeStock, loadSaleItems, InvalidItemsError } from '../../lib/saleItems';
+import { enviarEmail, emailCodigoPedido } from '../../lib/email';
 
 const router = Router();
 
@@ -126,6 +127,28 @@ async function refundSale(sale: { id: string; status: string; externalId: string
     return true;
 }
 
+// Envia ao comprador (se ele deixou e-mail) o código de retirada. Nunca derruba o fluxo:
+// um erro no e-mail não pode travar a confirmação do pagamento.
+async function notificarCodigo(saleId: string) {
+    try {
+        const sale = await prisma.sale.findUnique({
+            where: { id: saleId },
+            include: { items: { include: { product: true } }, person: true },
+        });
+        if (!sale?.person?.email || !sale.orderCode) return;
+        const { subject, html } = emailCodigoPedido({
+            orderCode: sale.orderCode,
+            buyerName: sale.buyerName,
+            total: Number(sale.total),
+            status: sale.status,
+            items: sale.items.map(i => ({ quantity: i.quantity, size: i.size, product: i.product })),
+        });
+        await enviarEmail({ to: sale.person.email, subject, html });
+    } catch (err: any) {
+        console.error('✉️  Não foi possível enviar o código do pedido:', err?.message);
+    }
+}
+
 // Aplica no pedido o que o Mercado Pago informou sobre o pagamento.
 async function applyPayment(saleId: string, payment: { id?: number | string; status?: string }) {
     if (isRefunded(payment.status)) {
@@ -135,7 +158,7 @@ async function applyPayment(saleId: string, payment: { id?: number | string; sta
     if (payment.status !== 'approved') return;
 
     try {
-        if (await markSalePaid(saleId, String(payment.id))) return;
+        if (await markSalePaid(saleId, String(payment.id))) { await notificarCodigo(saleId); return; }
     } catch (err) {
         if (!(err instanceof InvalidItemsError)) throw err; // expirou e a peça já foi vendida: segue para devolver
     }
@@ -480,6 +503,45 @@ const requireStore: RequestHandler = (req, res, next) => requireStaff(req, res, 
     const department = (req as any).staffUser?.department?.toUpperCase();
     if (!department || ['STORE', 'ADMIN'].includes(department)) return next();
     res.status(403).json({ error: 'Só a equipe da loja pode fazer isso.' });
+});
+
+// Reenviar o código de retirada para o e-mail que a pessoa usou na compra.
+// Vai sempre para o e-mail informado (só a dona da caixa recebe), e responde a mesma
+// mensagem exista ou não pedido, para não revelar quais e-mails compraram.
+const reenvioLimiter = rateLimit({
+    windowMs: 15 * 60_000,
+    limit: 5,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Muitos pedidos de reenvio. Aguarde alguns minutos.' },
+});
+
+router.post('/reenviar-codigo', reenvioLimiter, async (req, res) => {
+    const resposta = { ok: true, message: 'Se houver um pedido com esse e-mail, enviamos o código de retirada para ele.' };
+    try {
+        const email = z.string().trim().toLowerCase().email().safeParse(req.body?.email);
+        if (!email.success) return res.status(400).json({ error: 'Informe um e-mail válido.' });
+
+        const person = await prisma.person.findFirst({ where: { email: { equals: email.data, mode: 'insensitive' } } });
+        if (person) {
+            const sale = await prisma.sale.findFirst({
+                where: { personId: person.id, status: { in: ['PAID', 'PENDING', 'REFUNDING', 'DELIVERED'] }, orderCode: { not: null } },
+                include: { items: { include: { product: true } } },
+                orderBy: { timestamp: 'desc' },
+            });
+            if (sale?.orderCode) {
+                const { subject, html } = emailCodigoPedido({
+                    orderCode: sale.orderCode, buyerName: sale.buyerName, total: Number(sale.total), status: sale.status,
+                    items: sale.items.map(i => ({ quantity: i.quantity, size: i.size, product: i.product })),
+                });
+                await enviarEmail({ to: email.data, subject, html });
+            }
+        }
+        res.json(resposta);
+    } catch (err) {
+        console.error('Erro ao reenviar código:', err);
+        res.json(resposta); // mesma resposta, para não vazar informação
+    }
 });
 
 const toSafeSale = <T extends { total: Prisma.Decimal; items: { price: Prisma.Decimal }[] }>(sale: T) => ({
