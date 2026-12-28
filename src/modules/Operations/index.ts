@@ -3,6 +3,8 @@ import { prisma } from '../../lib/prisma';
 import { z } from 'zod';
 import { PersonType, CheckpointCategory } from '@prisma/client';
 import { startOfDay } from 'date-fns';
+import { withoutPassword } from '../../lib/auth';
+import { changeStock, loadSaleItems, InvalidItemsError } from '../../lib/saleItems';
 
 const router = Router();
 const SERVICE_CATEGORIES = ['PROPHETIC', 'PRAYER', 'EVANGELISM', 'CONSOLIDATION', 'STORE'];
@@ -29,12 +31,7 @@ const SaleSchema = z.object({
     paymentMethod: z.string(),
     buyerType: z.enum(['MEMBER', 'VISITOR']).default('VISITOR'),
     buyerGender: z.enum(['M', 'F']).default('M'),
-    items: z.array(z.object({
-        productId: z.string(),
-        quantity: z.number(),
-        price: z.number(),
-        size: z.string().optional()
-    }))
+    items: z.unknown() // conferidos em loadSaleItems (preço vem do banco)
 });
 
 /* ======================================================
@@ -134,7 +131,7 @@ router.post('/track', async (req, res) => {
             data: { personId, checkpointId },
             include: { person: true }
         });
-        res.json({ success: true, status: 'SUCCESS', person: newMove.person });
+        res.json({ success: true, status: 'SUCCESS', person: withoutPassword(newMove.person) });
     } catch (error) {
         res.status(500).json({ error: "Erro ao processar scan." });
     }
@@ -144,47 +141,28 @@ router.post('/track', async (req, res) => {
 router.post('/sales', async (req, res) => {
     try {
         const data = SaleSchema.parse(req.body);
-        // Iniciando transação para garantir consistência do estoque
+        const { items, total } = await loadSaleItems(data.items);
+
+        // Venda e estoque juntos: ou grava os dois, ou nenhum
         const sale = await prisma.$transaction(async (tx) => {
-            let total = 0;
-
-            // Verifica e atualiza estoque item a item
-            for (const i of data.items) {
-                total += (Number(i.price) * Number(i.quantity));
-
-                // Decrementa o estoque por tamanho (se tiver tamanho)
-                if (i.size) {
-                    const field = `stock${i.size}` as 'stockP' | 'stockM' | 'stockG' | 'stockGG';
-                    await tx.product.update({
-                        where: { id: i.productId },
-                        data: { [field]: { decrement: i.quantity } }
-                    });
-                }
-            }
-
-            return await tx.sale.create({
+            await changeStock(tx, items, -1);
+            return tx.sale.create({
                 data: {
                     orderCode: Math.random().toString(36).substring(2, 8).toUpperCase(),
                     checkpointId: data.checkpointId,
                     paymentMethod: data.paymentMethod,
-                    total: total,
+                    total,
                     status: 'PAID', // Venda manual assume-se paga na hora (dinheiro/maquininha externa)
                     buyerType: data.buyerType as PersonType,
                     buyerGender: data.buyerGender,
-                    items: {
-                        create: data.items.map(i => ({
-                            productId: i.productId,
-                            quantity: i.quantity,
-                            price: i.price,
-                            size: i.size
-                        }))
-                    }
+                    items: { create: items }
                 }
             });
         });
 
         res.json({ success: true, sale });
     } catch (e) {
+        if (e instanceof InvalidItemsError) return res.status(400).json({ error: e.message });
         console.error(e);
         res.status(500).json({ error: "Erro ao registrar venda manual." });
     }

@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { prisma } from '../../lib/prisma';
 import { z } from 'zod';
 import { PersonType } from '@prisma/client';
+import { changeStock, loadSaleItems, InvalidItemsError } from '../../lib/saleItems';
 
 const router = Router();
 
@@ -10,33 +11,35 @@ const SaleSchema = z.object({
     paymentMethod: z.string(),
     buyerType: z.enum(['MEMBER', 'VISITOR']).default('VISITOR'),
     buyerGender: z.enum(['M', 'F']).default('M'),
-    items: z.array(z.object({
-        productId: z.string(),
-        quantity: z.number(),
-        price: z.number()
-    }))
+    items: z.unknown() // conferidos em loadSaleItems (preço vem do banco)
 });
 
-router.post('/sales', async (req, res) => {
+// POST /sales — o index.ts já exige staff neste módulo inteiro
+router.post('/', async (req, res) => {
     try {
         const data = SaleSchema.parse(req.body);
-        let total = 0;
-        data.items.forEach(i => total += (i.price * i.quantity));
+        const { items, total } = await loadSaleItems(data.items);
 
-        const sale = await prisma.sale.create({
-            data: {
-                checkpointId: data.checkpointId,
-                paymentMethod: data.paymentMethod,
-                total: total,
-                buyerType: data.buyerType as PersonType,
-                buyerGender: data.buyerGender,
-                items: {
-                    create: data.items.map(i => ({ productId: i.productId, quantity: i.quantity, price: i.price }))
+        const sale = await prisma.$transaction(async (tx) => {
+            await changeStock(tx, items, -1);
+            return tx.sale.create({
+                data: {
+                    orderCode: Math.random().toString(36).substring(2, 8).toUpperCase(),
+                    status: 'PAID', // venda de balcão: já foi paga na hora
+                    checkpointId: data.checkpointId,
+                    paymentMethod: data.paymentMethod,
+                    total: total,
+                    buyerType: data.buyerType as PersonType,
+                    buyerGender: data.buyerGender,
+                    items: { create: items }
                 }
-            }
+            });
         });
         res.json({ success: true, sale });
-    } catch (e) { res.status(500).json({ error: "Erro venda" }); }
+    } catch (e) {
+        if (e instanceof InvalidItemsError) return res.status(400).json({ error: e.message });
+        res.status(500).json({ error: "Erro venda" });
+    }
 });
 
 export default router;

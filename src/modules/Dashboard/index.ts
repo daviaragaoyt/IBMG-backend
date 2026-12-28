@@ -35,9 +35,10 @@ router.post('/meeting-count/increment', async (req, res) => {
 // =========================================================
 router.get('/', async (req, res) => {
     try {
-        // Intervalo Fixo (Janeiro a Dezembro 2026)
-        const start = new Date('2026-01-01T00:00:00.000Z');
-        const end = new Date('2026-12-31T23:59:59.000Z');
+        // Ano atual inteiro (os dias aparecem como DD/MM, então anos diferentes não podem se misturar)
+        const year = new Date().getFullYear();
+        const start = new Date(year, 0, 1);
+        const end = new Date(year, 11, 31, 23, 59, 59, 999);
 
         // Estrutura Base Vazia
         const emptyStats = () => ({
@@ -73,8 +74,8 @@ router.get('/', async (req, res) => {
         const [manual, sales, meetings] = await Promise.all([
             // 1. Contagens Manuais
             prisma.manualEntry.findMany({ where: { timestamp: { gte: start, lte: end } }, include: { checkpoint: true } }),
-            // 2. Vendas Pagas
-            prisma.sale.findMany({ where: { status: 'PAID', timestamp: { gte: start, lte: end } }, include: { items: { include: { product: true } } } }),
+            // 2. Vendas pagas (entregar o pedido não pode tirar a venda do faturamento)
+            prisma.sale.findMany({ where: { status: { in: ['PAID', 'DELIVERED'] }, timestamp: { gte: start, lte: end } }, include: { items: { include: { product: true } } } }),
             // 3. Reuniões
             prisma.meeting.groupBy({ by: ['type'], _count: { id: true } })
         ]);

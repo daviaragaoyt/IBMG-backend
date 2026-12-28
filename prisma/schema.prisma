@@ -26,6 +26,9 @@ model Person {
   
   // Apenas para STAFF: define qual tela ele vê (STORE, KIDS, RECEPTION)
   department      String?    
+
+  // Apenas para STAFF: hash bcrypt da senha. Nunca devolver nas respostas.
+  password        String?
   
   church          String?
 

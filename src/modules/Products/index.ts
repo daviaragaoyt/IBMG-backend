@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { prisma } from '../../lib/prisma';
+import { requireStaff } from '../../lib/auth';
 
 const router = Router();
 
@@ -25,7 +26,7 @@ router.get('/', async (req, res) => {
     }
 });
 
-router.post('/', async (req, res) => {
+router.post('/', requireStaff, async (req, res) => {
     try {
         const { name, description, price, category, imageUrl } = req.body;
         const product = await prisma.product.create({
@@ -41,7 +42,7 @@ router.post('/', async (req, res) => {
     } catch (e) { res.status(500).json({ error: "Erro ao criar" }); }
 });
 
-router.delete('/:id', async (req, res) => {
+router.delete('/:id', requireStaff, async (req, res) => {
     try {
         await prisma.product.delete({ where: { id: req.params.id } });
         res.json({ success: true });

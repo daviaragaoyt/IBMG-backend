@@ -1,7 +1,9 @@
 import { Router } from 'express';
 import { prisma } from '../../lib/prisma';
 import { z } from 'zod';
+import { withoutPassword } from '../../lib/auth';
 
+// O index.ts já exige staff neste módulo inteiro
 const router = Router();
 
 // Schema para Cadastro Rápido (Consolidação e Kids)
@@ -52,7 +54,7 @@ router.post('/quick-register', async (req, res) => {
             });
         }
 
-        res.json({ success: true, person });
+        res.json({ success: true, person: withoutPassword(person) });
     } catch (e) {
         console.error(e);
         res.status(400).json({ error: "Erro ao realizar cadastro rápido." });
@@ -72,7 +74,7 @@ router.get('/search', async (req, res) => {
             },
             take: 5
         });
-        res.json(people);
+        res.json(people.map(withoutPassword));
     } catch (e) {
         res.status(500).json({ error: "Erro na busca." });
     }

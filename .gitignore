@@ -6,3 +6,9 @@ node_modules
 
 .vercel
 .env*.local
+
+# Logs e bancos locais
+error.log
+*.log
+*.db
+prisma/*.db
